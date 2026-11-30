@@ -16,6 +16,7 @@ on:
 permissions:
   contents: write   # ২০২৬-১১-২৫: শুধু `status` ব্রাঞ্চে status.json রাখতে (প্যানেল পড়ে)
   actions: write
+  issues: write   # ২০২৬-১১-৩০: প্রম্পট-গরমিলের ইস্যু (gh_issue.py)
 concurrency:
   group: cloud-assistant
   cancel-in-progress: false
@@ -81,6 +82,8 @@ jobs:
         working-directory: proj
         run: PANEL_DIR=$GITHUB_WORKSPACE/pnl CLOUD_MEDIA_CACHE=$HOME/.cache/boichobi-media python scripts/cloud_tick.py
         env:
+          GH_RUNNER_TOKEN: ${{ github.token }}   # ২০২৬-১১-৩০: গরমিল → GitHub-ইস্যু (gh_issue.py; boier-golpo-র চাবি না থাকলে এই রিপোতে)
+          GH_ISSUES_TOKEN: ${{ secrets.GH_ISSUES_TOKEN }}   # Owner বসালে ইস্যু সরাসরি boier-golpo-তে (fine-grained PAT, Issues: write)
           GEMINI_API_KEY: ${{ secrets.GEMINI_API_KEY }}
           GEMINI_API_KEY_2: ${{ secrets.GEMINI_API_KEY_2 }}
           GEMINI_API_KEY_3: ${{ secrets.GEMINI_API_KEY_3 }}
