@@ -1,6 +1,7 @@
 """প্যানেলের জন্য লাইনের অবস্থা — এক ফাইলে (Owner ২০২৬-১১-২৫: "প্যানেলে আবার চাবি বসাতে চাই না")।
 HF স্টেট-ঘর থেকে পড়ে, শুধু দরকারি ঘর ছেঁকে stdout-এ JSON দেয়; workflow সেটা `status` ব্রাঞ্চে রাখে (পাবলিক)।
-কোনো চাবি/টোকেন এতে যায় না: শুধু ধাপ, ব্লকার, কোটার সংখ্যা; লেখা থেকে চাবি-সদৃশ অংশ মুছে দেওয়া হয়।"""
+কোনো চাবি/টোকেন এতে যায় না। ২০২৬-১২-০৫ নিরাপত্তা-অডিট (P0): এটা পাবলিক ব্রাঞ্চ, তাই শুধু ধাপ/অবস্থা/সময়/সংখ্যা — night.log-লাইন, ফাইল-পথ, Drive-লিংক, ব্লকারের লেখা, হ্যান্ডওভার-লাইন নয়
+(এগুলোর সংখ্যা `n` ঘরে; বিস্তার HF private হ্যান্ডওভারে)।"""
 import json, os, re, sys, tempfile, time
 from pathlib import Path
 from huggingface_hub import hf_hub_download
@@ -81,12 +82,12 @@ def main():
         "lease": pick(rd("lease.json", {}) or {}, ["owner", "busy", "step", "t", "since"]),
         "focus": focus,
         "state": pick(st, ["step", "round", "fails", "not_before", "cooldowns", "parked", "build_chunks_n", "updated", "build_by"]),
-        "wd": {"issues": [pick(x, ["what", "plan", "action", "owner", "ts"]) for x in (wd.get("issues") or [])[:12] if isinstance(x, dict)]},
+        "wd": {"issues_n": len([x for x in (wd.get("issues") or []) if isinstance(x, dict)])},   # শুধু সংখ্যা — what/plan/action লেখা পাবলিকে নয়
         "cdown": pick(rd("snap/jobs/.locks/CLAUDE_DOWN.json", {}) or {}, ["until", "t"]),
-        "cstat": pick(rd("cloud_status.json", {}) or {}, ["last", "t"]),
+        "cstat": pick(rd("cloud_status.json", {}) or {}, ["t"]),   # `last` (ব্লকারের লেখা) পাবলিকে নয়
         "pre": pick(rd("cloud_preflight.json", {}) or {}, ["last_bad", "cli_ok", "cli_t"]),
         "led": {"day": led.get("day"), "d": {k: v for k, v in (led.get("d") or {}).items() if isinstance(v, (int, float))}},
-        "hand": [l for l in hand.splitlines() if l.startswith("- ")][-8:],
+        "n": {"hand": len([l for l in hand.splitlines() if l.startswith("- ")])},
     }
     # ধাপ: স্টেট-ফাইলের `step` পিসির লেখা — অনলাইন এগিয়ে গেলে পুরনো থাকে (গল্প ৮: render চলছে, দেখাত build)। লিজের ধাপ এগিয়ে থাকলে সেটাই।
     try:
@@ -96,26 +97,22 @@ def main():
             out["state"]["step"] = ls
     except Exception:
         pass
-    try:   # Owner ২০২৬-১১-২৬ "proper update": গেটের মাপা সংখ্যা (পর্দা/মিনিট, পুনরাবৃত্তি, প্রাণ-স্কোর) প্যানেলে/চ্যাটে — আগে শুধু private night.log-এ ছিল
+    try:   # গেটের লাইন/মোশন-নোট পাবলিকে নয় (night.log-এর লেখা) — শুধু সংখ্যা; প্যানেল HF_TOKEN-এ পুরোটা পায়
         nl = (rd(f"snap/jobs/{focus}/night.log", "", text=True) or "").splitlines() if focus else []
-        out["gate"] = [l for l in nl if any(k in l for k in ("গেট", "চুক্তি", "পট-রং", "video_build", "Gemini-বিকল্প", "build:", "finish", "kaggle_finish", "ফিনিশ"))][-18:]
-        mf = (rd(f"snap/jobs/{focus}/owner_feedback_motion.md", "", text=True) or "") if focus else ""
-        out["motion"] = [mf[i:i + 380] for i in range(0, min(len(mf), 1900), 380)]
+        out["n"]["gate"] = len([l for l in nl if any(k in l for k in ("গেট", "চুক্তি", "পট-রং", "video_build", "Gemini-বিকল্প", "build:", "finish", "kaggle_finish", "ফিনিশ"))])
     except Exception:
         pass
     out = scrub(out)
-    try:   # Owner ২০২৬-১১-২৬: ধাপের ফল Drive-এ লিংকে-দেখা (stage_share.py) — শুধু Drive-লিংক, চাবি নয়
+    try:   # Drive-লিংক ও ফাইল-পথ পাবলিকে নয় — শুধু সংখ্যা
         lk = rd(f"snap/jobs/{focus}/stage_links.json", {}) if focus else {}
-        out["links"] = {st: [{"name": str(r.get("name", ""))[:160], "url": r["url"], "size": int(r.get("size", 0)), "t": r.get("t", "")}
-                             for r in rows if isinstance(r, dict) and str(r.get("url", "")).startswith("https://drive.google.com/file/d/")][:8]
-                        for st, rows in (lk or {}).items() if isinstance(rows, list) and not st.startswith("_")}
-        out["links_pending"] = (lk or {}).get("_pending", [])[:20]
+        out["n"]["links"] = sum(len(r) for k, r in (lk or {}).items() if isinstance(r, list) and not k.startswith("_"))
+        out["n"]["links_pending"] = len((lk or {}).get("_pending", []) or [])
     except Exception:
-        out["links"] = {}
+        out["n"]["links"] = 0
     try:
-        out["files"] = files(focus)   # scrub-এর পরে: লম্বা পথ যেন "চাবি-সদৃশ" বলে কাটা না পড়ে
+        out["n"]["files"] = len(files(focus))
     except Exception:
-        out["files"] = []
+        out["n"]["files"] = 0
     json.dump(out, sys.stdout, ensure_ascii=False, separators=(",", ":"))
 
 
