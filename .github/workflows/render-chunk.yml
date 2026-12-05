@@ -1,0 +1,115 @@
+name: render-chunk
+run-name: "render ${{ inputs.story }} c${{ inputs.chunk }} ${{ inputs.fp }}"
+# 05-12: Kaggle আটকালে রেন্ডার-খণ্ডের বিকল্প পথ (boier-golpo scripts/gha_render.py ডাকে)।
+# এই রিপো PUBLIC — তাই: লগে গল্পের লেখা/প্রম্পট/ফাইল-বিষয়বস্তু নয়, artifact আপলোড নয়, ফল শুধু HF প্রাইভেট রিপোতে।
+on:
+  workflow_dispatch:
+    inputs:
+      story:
+        description: "প্রজেক্ট-নাম"
+        required: true
+      tag:
+        description: "রেন্ডার-ট্যাগ"
+        required: true
+      chunk:
+        description: "খণ্ড-নম্বর"
+        required: true
+      start:
+        description: "শুরু (সেকেন্ড, খালি = শুরু)"
+        required: false
+        default: ""
+      end:
+        description: "শেষ (সেকেন্ড, খালি = শেষ পর্যন্ত)"
+        required: false
+        default: ""
+      fp:
+        description: "প্যাকেজ-ফিঙ্গারপ্রিন্ট"
+        required: true
+      pkg_path:
+        description: "HF-এ প্যাকেজের পথ (tar.gz)"
+        required: true
+      flags:
+        description: "hyperframes render ফ্ল্যাগ (-w ছাড়া)"
+        required: false
+        default: "-f 24 --video-bitrate 4.4M --max-bitrate 5.5M"
+permissions:
+  contents: read
+concurrency:
+  group: render-${{ inputs.story }}-${{ inputs.chunk }}
+  cancel-in-progress: false
+jobs:
+  render:
+    runs-on: ubuntu-latest
+    timeout-minutes: 60
+    env:
+      HF_HUB_DISABLE_PROGRESS_BARS: "1"
+      HF_WRITE_TOKEN: ${{ secrets.HF_WRITE_TOKEN }}
+      HF_TOKEN: ${{ secrets.HF_TOKEN }}
+      CLOUD_STATE_REPO: raihanaal2/boichobi-cloud-state
+      IN_STORY: ${{ inputs.story }}
+      IN_TAG: ${{ inputs.tag }}
+      IN_CHUNK: ${{ inputs.chunk }}
+      IN_START: ${{ inputs.start }}
+      IN_END: ${{ inputs.end }}
+      IN_FP: ${{ inputs.fp }}
+      IN_PKG: ${{ inputs.pkg_path }}
+      IN_FLAGS: ${{ inputs.flags }}
+    steps:
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: ইনপুট যাচাই (ইনজেকশন-রোধ)
+        run: |
+          set -e
+          [[ "$IN_STORY" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "story অবৈধ"; exit 1; }
+          [[ "$IN_TAG" =~ ^[A-Za-z0-9_.-]+$ ]] || { echo "tag অবৈধ"; exit 1; }
+          [[ "$IN_CHUNK" =~ ^[0-9]+$ ]] || { echo "chunk অবৈধ"; exit 1; }
+          [[ "$IN_START" =~ ^[0-9.]*$ && "$IN_END" =~ ^[0-9.]*$ ]] || { echo "পরিসর অবৈধ"; exit 1; }
+          [[ "$IN_FP" =~ ^[0-9a-f]{16,64}$ ]] || { echo "fp অবৈধ"; exit 1; }
+          [[ "$IN_PKG" =~ ^[A-Za-z0-9_./-]+$ && "$IN_PKG" != *..* ]] || { echo "pkg অবৈধ"; exit 1; }
+          [[ "$IN_FLAGS" =~ ^[-A-Za-z0-9_.\ ]+$ ]] || { echo "flags অবৈধ"; exit 1; }
+      - name: প্যাকেজ নামানো (HF প্রাইভেট) — বিষয়বস্তু ছাপে না
+        run: |
+          pip install -q "huggingface_hub>=0.26"
+          python - <<'PY'
+          import os, tarfile, shutil
+          from huggingface_hub import hf_hub_download
+          tok = os.environ.get("HF_WRITE_TOKEN") or os.environ.get("HF_TOKEN")
+          p = hf_hub_download(os.environ["CLOUD_STATE_REPO"], os.environ["IN_PKG"], repo_type="dataset", token=tok)
+          shutil.rmtree("story", ignore_errors=True); os.makedirs("story")
+          tarfile.open(p).extractall("story")
+          print("প্যাকেজ খোলা ok, ফাইল:", sum(len(f) for _, _, f in os.walk("story")))
+          PY
+      - name: সিস্টেম লাইব্রেরি + ffmpeg + ফন্ট
+        run: |
+          sudo apt-get update -qq
+          sudo DEBIAN_FRONTEND=noninteractive apt-get install -y -qq --no-install-recommends ffmpeg xz-utils libnss3 libnspr4 libatk1.0-0t64 libatk-bridge2.0-0t64 libcups2t64 libdrm2 libxkbcommon0 libatspi2.0-0t64 libxcomposite1 libxdamage1 libxfixes3 libxrandr2 libgbm1 libpango-1.0-0 libcairo2 libasound2t64 libxshmfence1 libx11-xcb1 fonts-noto-core >/dev/null 2>&1 || true
+      - name: hyperframes + ব্রাউজার
+        run: |
+          mkdir -p /tmp/hf && cd /tmp/hf && npm init -y >/dev/null && npm i hyperframes@0.9.63 2>&1 | tail -2
+          (npx --no-install hyperframes browser ensure 2>&1 || npx --no-install hyperframes doctor 2>&1) | tail -5
+      - name: রেন্ডার
+        run: |
+          set -o pipefail
+          W=$(nproc); RNG=""
+          [ -n "$IN_START" ] && RNG="--start $IN_START"
+          [ -n "$IN_END" ] && RNG="$RNG --end $IN_END"
+          echo "cpus=$W chunk=$IN_CHUNK range=[$RNG]"
+          T0=$(date +%s)
+          # লগ ছোট: শুধু শেষ ২০ লাইন
+          cd story && /tmp/hf/node_modules/.bin/hyperframes render $IN_FLAGS -w $W $RNG -o ../c.mp4 . 2>&1 | tail -20
+          echo "render_s=$(( $(date +%s) - T0 ))"
+          ls -l ../c.mp4 | awk '{print "bytes="$5}'
+      - name: HF-এ আপলোড
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          tok = os.environ.get("HF_WRITE_TOKEN") or os.environ.get("HF_TOKEN")
+          dst = f"render_chunks/{os.environ['IN_STORY']}/{os.environ['IN_FP']}/c{os.environ['IN_CHUNK']}.mp4"
+          HfApi(token=tok).upload_file(path_or_fileobj="c.mp4", path_in_repo=dst, repo_id=os.environ["CLOUD_STATE_REPO"], repo_type="dataset", commit_message=f"render chunk {os.environ['IN_CHUNK']}")
+          print("আপলোড ok", dst)
+          PY
