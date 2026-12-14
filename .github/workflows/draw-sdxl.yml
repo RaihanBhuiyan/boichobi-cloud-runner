@@ -1,0 +1,68 @@
+name: draw-sdxl
+run-name: "draw ${{ inputs.job }}"
+# Owner ১২-১৪ "মূল সমস্যা Colab/Kaggle — অফলাইন-অনলাইন দুদিকেই সমাধান": ছবি-মগজের তৃতীয় সম্পদ — GitHub রানারে CPU-তে SDXL + স্টাইল-LoRA।
+# কাজ-প্যাকেজ (draw.py) HF-এর jdraw/<job>/-এ; ফল jdraw/<job>/draw.tar। সিক্রেট/বিষয়বস্তু ছাপা নয়।
+on:
+  workflow_dispatch:
+    inputs:
+      job:
+        description: "কাজের নাম (a-z0-9_)"
+        required: true
+permissions:
+  contents: read
+concurrency:
+  group: draw-${{ inputs.job }}
+  cancel-in-progress: false
+jobs:
+  draw:
+    runs-on: ubuntu-latest
+    timeout-minutes: 300
+    env:
+      HF_HUB_DISABLE_PROGRESS_BARS: "1"
+      HF_TOKEN: ${{ secrets.HF_WRITE_TOKEN }}
+      STATE_REPO: raihanaal2/boichobi-cloud-state
+      IN_JOB: ${{ inputs.job }}
+    steps:
+      - name: ইনপুট যাচাই
+        run: |
+          [[ "$IN_JOB" =~ ^[a-z0-9_]{1,60}$ ]] || { echo "বাজে job"; exit 1; }
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+      - name: জায়গা খালি করা
+        run: sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL; df -h / | tail -1
+      - name: প্যাকেজ
+        run: |
+          pip -q install --index-url https://download.pytorch.org/whl/cpu torch==2.5.1
+          pip -q install diffusers==0.31.0 peft==0.13.2 transformers==4.46.3 accelerate==1.1.1 huggingface_hub
+      - name: কাজ নামানো
+        run: |
+          mkdir -p w && cd w
+          python - <<'PY'
+          import os
+          from huggingface_hub import hf_hub_download
+          r, j, t = os.environ["STATE_REPO"], os.environ["IN_JOB"], os.environ["HF_TOKEN"]
+          for f, dst in ((f"jdraw/{j}/draw.py", "draw.py"), ("jdraw/lora/style_r2_2500.safetensors", "lora.safetensors")):
+              p = hf_hub_download(r, f, repo_type="dataset", token=t)
+              os.symlink(p, dst)
+          PY
+      - name: আঁকা (CPU)
+        working-directory: w
+        run: |
+          nproc; free -g | head -2
+          python draw.py 2>&1 | tail -20
+          tar cf draw.tar out
+      - name: ফল তোলা
+        if: always()
+        working-directory: w
+        run: |
+          python - <<'PY'
+          import os
+          from huggingface_hub import HfApi
+          r, j, t = os.environ["STATE_REPO"], os.environ["IN_JOB"], os.environ["HF_TOKEN"]
+          a = HfApi(token=t)
+          if os.path.exists("draw.tar"):
+              a.upload_file(path_or_fileobj="draw.tar", path_in_repo=f"jdraw/{j}/draw.tar", repo_id=r, repo_type="dataset")
+          else:
+              a.upload_file(path_or_fileobj=b"fail", path_in_repo=f"jdraw/{j}/FAILED", repo_id=r, repo_type="dataset")
+          PY
