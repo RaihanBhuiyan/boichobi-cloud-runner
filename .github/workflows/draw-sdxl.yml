@@ -57,12 +57,24 @@ jobs:
         working-directory: w
         run: |
           python - <<'PY'
-          import os
+          import os, time
           from huggingface_hub import HfApi
           r, j, t = os.environ["STATE_REPO"], os.environ["IN_JOB"], os.environ["HF_TOKEN"]
           a = HfApi(token=t)
+          def upload_retry(pf, pr, retries=5):
+              for i in range(retries):
+                  try:
+                      a.upload_file(path_or_fileobj=pf, path_in_repo=pr, repo_id=r, repo_type="dataset")
+                      return
+                  except Exception as e:
+                      if "429" in str(e) and i < retries - 1:
+                          w = 60 * (2 ** i)
+                          print(f"HF rate limit, {w}s অপেক্ষা ({i+1}/{retries})")
+                          time.sleep(w)
+                      else:
+                          raise
           if os.path.exists("draw.tar"):
-              a.upload_file(path_or_fileobj="draw.tar", path_in_repo=f"jdraw/{j}/draw.tar", repo_id=r, repo_type="dataset")
+              upload_retry("draw.tar", f"jdraw/{j}/draw.tar")
           else:
-              a.upload_file(path_or_fileobj=b"fail", path_in_repo=f"jdraw/{j}/FAILED", repo_id=r, repo_type="dataset")
+              upload_retry(b"fail", f"jdraw/{j}/FAILED")
           PY
